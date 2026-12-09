@@ -107,6 +107,8 @@ class Engine:
 
 
 def _score(info: dict, turn: chess.Color) -> tuple[int | None, int | None]:
+    if "score" not in info:          # e.g. the engine answered straight from its opening book
+        return 0, None
     score = info["score"].pov(turn)
     if score.mate() is not None:
         return None, score.mate()

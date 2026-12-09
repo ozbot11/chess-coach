@@ -346,6 +346,8 @@ class BoardReader:
     def load(cls, path: str) -> "BoardReader":
         z = np.load(path, allow_pickle=False)
         meta = json.loads(str(z["meta"]))
+        if "fg_threshold" not in meta:
+            raise RuntimeError(f"{path} was made by an older version. Run calibrate again.")
         return cls(corners=z["corners"], shapes=z["shapes"], kinds=meta["kinds"],
                    white_bottom=meta["white_bottom"], empty_threshold=meta["empty_threshold"],
                    tone_thresholds=meta["tone_thresholds"],
