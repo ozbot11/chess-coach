@@ -18,6 +18,7 @@ import time
 import chess
 import cv2
 
+from chesscoach import viz
 from chesscoach.board_vision import BoardReader, find_board, warp_board
 from chesscoach.coach import Coach, is_critical
 from chesscoach.engine import Engine
@@ -61,24 +62,69 @@ def color_arg(s: str) -> chess.Color:
 
 
 def cmd_calibrate(a):
+    reader = BoardReader()
+    wb = None if a.white_bottom == "auto" else a.white_bottom == "yes"
+    fixed = parse_corners(a.corners)
     if a.image:
         frame = cv2.imread(a.image)
     else:
-        cap = open_source(a.source)
-        for _ in range(15):            # let auto-exposure settle
-            ok, frame = cap.read()
-        cap.release()
-    reader = BoardReader()
-    wb = None if a.white_bottom == "auto" else a.white_bottom == "yes"
-    info = reader.calibrate(frame, white_bottom=wb, corners=parse_corners(a.corners))
+        frame = _preview_until_ready(a.source, fixed)
+        if frame is None:
+            print("Calibration cancelled.")
+            return
+    info = reader.calibrate(frame, white_bottom=wb, corners=fixed)
     reader.save(a.out)
-    cv2.imwrite(a.out.replace(".npz", "_board.png"), warp_board(frame, reader.corners))
+    warped = warp_board(frame, reader.corners)
+    cv2.imwrite(a.out.replace(".npz", "_board.png"), warped)
     cv2.imwrite(a.out.replace(".npz", "_frame.jpg"), frame)      # raw camera frame, for debugging
     print(f"Calibrated: {info}\nSaved {a.out} (check the *_board.png crop looks right)")
-    if info["max_empty"] >= info["min_piece"]:
+    bad = info["max_empty"] >= info["min_piece"]
+    if bad:
         print("WARNING: some empty squares look like pieces, so this calibration won't read well.\n"
               "Usually the board crop is off (camera moved, or the wrong area was found).\n"
               "Keep the camera still, check *_board.png, and pass --corners if the crop is wrong.")
+    placement, _ = reader.read(frame)
+    ok = placement == chess.Board().board_fen()
+    view = viz.compose(frame, reader.corners,
+                       viz.board_overlay(warped, placement, reader.white_bottom, chess.Board().board_fen()),
+                       ["Calibrated. " + ("It reads the starting position correctly." if ok else
+                                          "Red squares are read wrong: recalibrate."),
+                        "White at the " + ("bottom" if reader.white_bottom else "top") + ". Press any key to close."],
+                       ok=ok and not bad)
+    if viz.show("chess coach - calibration", view) != -1:
+        cv2.waitKey(0)
+        cv2.destroyAllWindows()
+
+
+def _preview_until_ready(source: str, fixed_corners):
+    """Live camera preview with the detected board outlined. c/space = calibrate, q = cancel."""
+    cap = open_source(source)
+    corners, n, frame = None, 0, None
+    print("Preview open. Put the starting position on screen; press c (or space) to calibrate, q to cancel.")
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                print("Camera stopped sending frames.")
+                return None
+            if n % 10 == 0:                       # board search is slowish, don't do it every frame
+                corners = fixed_corners or find_board(frame)[0]
+            n += 1
+            warped = warp_board(frame, corners) if corners is not None else None
+            msg = ("Board found (green outline). Press c to calibrate, q to cancel." if corners is not None
+                   else "Looking for the board... make sure the whole board is in view.")
+            key = viz.show("chess coach - calibration", viz.compose(frame, corners, warped, [msg], corners is not None))
+            if key == -1 and not viz._gui_ok:
+                for _ in range(15):                # no window possible: just take a settled frame
+                    ok, frame = cap.read()
+                return frame
+            if key in (ord("q"), 27):
+                return None
+            if key in (ord("c"), ord(" ")) and corners is not None:
+                return frame
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
 
 
 def cmd_once(a):
@@ -171,11 +217,12 @@ def cmd_live(a):
                 message = "Can't get a steady board reading. Is the camera still? Try --debug."
             key = terminal_key()
             if not a.headless:
-                view = warp_board(frame, reader.corners)
-                cv2.putText(view, message[:60], (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
-                cv2.imshow("chess coach", view)
-                k = cv2.waitKey(1) & 0xFF
-                key = k if k != 255 else key
+                warped = warp_board(frame, reader.corners)
+                overlay = viz.board_overlay(warped, placement, reader.white_bottom, game.board.board_fen())
+                status = [message, f"Tracked game: {' '.join(_san_history(game.board)[-8:]) or 'start'}   "
+                                   "| h hint  m move  q quit   (red = read differently from the game)"]
+                k = viz.show("chess coach", viz.compose(frame, reader.corners, overlay, status))
+                key = k if k not in (-1, 255) else key
             if a.headless and a.auto_hint and message != last_printed and game.board.turn == player \
                     and message != "Opponent to move.":
                 key = ord("h")
@@ -240,7 +287,7 @@ def main():
 
     c = sub.add_parser("calibrate", help="learn the board + pieces from the starting position")
     c.add_argument("--source", default="0")
-    c.add_argument("--image")
+    c.add_argument("--image", help="calibrate from a saved photo instead of the camera")
     c.add_argument("--corners", help='"x,y;x,y;x,y;x,y" if auto-detect fails')
     c.add_argument("--white-bottom", default="auto", choices=["auto", "yes", "no"])
     c.add_argument("--out", default="calibration.npz")
