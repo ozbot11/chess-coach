@@ -21,12 +21,13 @@ import chess
 import cv2
 import numpy as np
 
+CALIBRATION_VERSION = 3   # bump when square features change; old calibrations must be redone
 WARP = 512
 SQ = WARP // 8
 CHROMA_WEIGHT = np.array([1.0, 2.0, 2.0], np.float32)
 FEAT = 16                 # feature grid size per square
 FG_THRESHOLD = 38.0       # colour distance (0-441) that counts as "not background"
-EDGE = 0.09               # ignore a border (blur from the neighbouring square)
+EDGE = 0.13               # ignore a border (blur from the neighbouring square)
 CORNER = 0.18             # fraction of a square treated as corner (labels live there)
 
 
@@ -99,6 +100,39 @@ def refine_corners(frame: np.ndarray, corners, rounds: int = 2) -> np.ndarray:
     return order_corners(q)
 
 
+def square_background_field(crop: np.ndarray) -> np.ndarray:
+    """Per-pixel background as a robust plane fitted to 8 small patches (corners and edge
+    middles), so uneven light or glare across a square isn't mistaken for a piece.
+    Patches that don't fit (a coordinate label, the foot of a piece) are dropped."""
+    h, w, ch = crop.shape
+    m = max(2, int(min(h, w) * 0.10))
+    o = max(1, int(min(h, w) * 0.08))
+    xs = {0: o, 1: (w - m) // 2, 2: w - o - m}
+    ys = {0: o, 1: (h - m) // 2, 2: h - o - m}
+    pts, vals = [], []
+    for gy in range(3):
+        for gx in range(3):
+            if gx == 1 and gy == 1:
+                continue
+            patch = crop[ys[gy]:ys[gy] + m, xs[gx]:xs[gx] + m].reshape(-1, ch)
+            pts.append(((xs[gx] + m / 2) / w, (ys[gy] + m / 2) / h))
+            vals.append(np.median(patch, axis=0))
+    pts, vals = np.array(pts, np.float32), np.array(vals, np.float32)
+    keep = np.ones(len(pts), bool)
+    for _ in range(3):
+        a = np.c_[np.ones(keep.sum()), pts[keep]]
+        coef, *_ = np.linalg.lstsq(a, vals[keep], rcond=None)
+        resid = np.linalg.norm(np.c_[np.ones(len(pts)), pts] @ coef - vals, axis=1)
+        resid[~keep] = -1
+        worst = int(np.argmax(resid))
+        if resid[worst] < 10 or keep.sum() <= 5:
+            break
+        keep[worst] = False
+    yy = np.linspace(0, 1, h, dtype=np.float32)[:, None]
+    xx = np.linspace(0, 1, w, dtype=np.float32)[None, :]
+    return coef[0] + coef[1] * xx[..., None] + coef[2] * yy[..., None]
+
+
 def checker_score(warped: np.ndarray) -> float:
     """How much this warped image looks like an 8x8 alternating board."""
     g = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -165,8 +199,7 @@ def square_feature(crop: np.ndarray, fg_threshold: float = FG_THRESHOLD) -> tupl
     # Lab with colour weighted up: grey/black/white pieces stand out from green or brown
     # squares by colour even where their brightness is similar
     lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32) * CHROMA_WEIGHT
-    bg_lab = square_background(lab)
-    dist = np.linalg.norm(lab - bg_lab, axis=2)
+    dist = np.linalg.norm(lab - square_background_field(lab), axis=2)
     bg = square_background(crop.astype(np.float32))
     mask = (dist > fg_threshold).astype(np.uint8)
     h, w = mask.shape
@@ -180,11 +213,15 @@ def square_feature(crop: np.ndarray, fg_threshold: float = FG_THRESHOLD) -> tupl
                    (slice(h - k, h), slice(0, k)), (slice(h - k, h), slice(w - k, w))):
         mask[ys, xs] = 0
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
     # a white piece on a light square only shows its outline: fill it to get the silhouette
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     filled = np.zeros_like(mask)
-    big = [c for c in contours if cv2.contourArea(c) > 0.01 * h * w]
+    def central(c):   # pieces sit in the middle; coordinate labels and glare specks don't
+        x, y, bw, bh = cv2.boundingRect(c)
+        cx, cy = x + bw / 2, y + bh / 2
+        return 0.25 * w < cx < 0.75 * w and 0.2 * h < cy < 0.8 * h
+    big = [c for c in contours if cv2.contourArea(c) > 0.01 * h * w and central(c)]
     cv2.drawContours(filled, big, -1, 1, thickness=cv2.FILLED)
     frac = float(filled.mean())
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
@@ -340,13 +377,14 @@ class BoardReader:
                                              "empty_threshold": self.empty_threshold,
                                              "tone_thresholds": self.tone_thresholds,
                                              "fg_threshold": self.fg_threshold,
+                                             "version": CALIBRATION_VERSION,
                                              "kinds": self.kinds}))
 
     @classmethod
     def load(cls, path: str) -> "BoardReader":
         z = np.load(path, allow_pickle=False)
         meta = json.loads(str(z["meta"]))
-        if "fg_threshold" not in meta:
+        if meta.get("version") != CALIBRATION_VERSION:
             raise RuntimeError(f"{path} was made by an older version. Run calibrate again.")
         return cls(corners=z["corners"], shapes=z["shapes"], kinds=meta["kinds"],
                    white_bottom=meta["white_bottom"], empty_threshold=meta["empty_threshold"],
