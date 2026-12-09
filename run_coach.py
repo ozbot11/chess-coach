@@ -102,6 +102,17 @@ def cmd_once(a):
     print("\nCoach:", coach.hint(board, color_arg(a.color), lines, [], a.level))
 
 
+def terminal_key() -> int:
+    """A key pressed in the terminal (Windows only), so hints work without the window focused."""
+    try:
+        import msvcrt
+    except ImportError:
+        return -1
+    if msvcrt.kbhit():
+        return ord(msvcrt.getwch().lower())
+    return -1
+
+
 def cmd_live(a):
     reader = BoardReader.load(a.calibration)
     gate = FairPlayGate(a.opponent)
@@ -111,24 +122,37 @@ def cmd_live(a):
     coach = Coach(model=a.model, effort=a.effort, dry_run=a.dry_run)
     stab, game = Stabilizer(a.stable_frames), GameTracker(resync_turn=player)
     level, lines, prev_best, message = 0, [], None, "Waiting for the board..."
-    last_printed = None
+    last_printed, last_read, frames = None, None, 0
     print(f"Engine: {eng.name}. Fair play: {gate.check()[1]}")
+    print("Press h for a hint (again for a stronger one), q to quit. "
+          "Keys work in the 'chess coach' window" + (" or in this terminal." if os.name == "nt" else "."))
     try:
         while True:
             ok, frame = cap.read()
             if not ok:
+                print("Camera stopped sending frames.")
                 break
+            frames += 1
             placement, conf = reader.read(frame)
-            if conf > 0.15 and (new := stab.push(placement)):
+            if a.debug and placement != last_read:
+                print(f"  [read] {placement}  (confidence {conf:.2f})")
+                last_read = placement
+            if new := stab.push(placement):
                 up = game.update(new)
+                if a.debug:
+                    print(f"  [stable] {new} -> {up.kind}")
                 if up.kind in ("move", "same"):
                     reader.learn(frame, game.board.board_fen())   # fix misread squares for next time
+                if up.kind == "same" and message.startswith(("Waiting", "Can't")):
+                    message = "Board read OK. " + ("Your move." if game.board.turn == player else "Opponent to move.")
+                if up.kind == "unclear":
+                    message = "Board reading doesn't match a legal move yet..."
                 if up.kind in ("move", "resync"):
                     level = 0
                     if up.kind == "move":
                         print("Moves:", " ".join(up.moves))
                     else:
-                        print("Resynced to", game.board.fen())
+                        print("Lost track; restarted from", game.board.fen())
                     if game.board.turn == player and not game.board.is_game_over():
                         lines = eng.analyse(game.board, a.think)
                         alert = is_critical(lines, prev_best) if gate.check(frame)[0] else None
@@ -136,19 +160,21 @@ def cmd_live(a):
                         prev_best = lines[0].value() if lines else None
                     else:
                         lines, message = [], "Opponent to move."
-            if a.headless:
-                # no window: print alerts, and a level-1 hint each turn if --auto-hint
-                key = -1
-                if message != last_printed:
-                    print(" ", message)
-                    last_printed = message
-                    if a.auto_hint and message != "Opponent to move." and game.board.turn == player:
-                        key = ord("h")
-            else:
+            if frames == 30 and stab.stable is None:
+                message = "Can't get a steady board reading. Is the camera still? Try --debug."
+            key = terminal_key()
+            if not a.headless:
                 view = warp_board(frame, reader.corners)
                 cv2.putText(view, message[:60], (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
                 cv2.imshow("chess coach", view)
-                key = cv2.waitKey(1) & 0xFF
+                k = cv2.waitKey(1) & 0xFF
+                key = k if k != 255 else key
+            if a.headless and a.auto_hint and message != last_printed and game.board.turn == player \
+                    and message != "Opponent to move.":
+                key = ord("h")
+            if message != last_printed:
+                print(" ", message)
+                last_printed = message
             if key == ord("q"):
                 break
             if key == ord("h"):
@@ -159,6 +185,7 @@ def cmd_live(a):
                     message = "Hints come on your move."
                 else:
                     level = min(3, level + 1)
+                    print(f"Thinking about a level {level} hint...")
                     lines = lines or eng.analyse(game.board, a.think)
                     history = _san_history(game.board)
                     message = coach.hint(game.board, player, lines, history, level)
@@ -212,6 +239,7 @@ def main():
     lv.add_argument("--stable-frames", type=int, default=5)
     lv.add_argument("--headless", action="store_true", help="no window; print to the terminal")
     lv.add_argument("--auto-hint", action="store_true", help="with --headless: a level-1 hint every turn")
+    lv.add_argument("--debug", action="store_true", help="print every board reading")
     lv.set_defaults(fn=cmd_live)
 
     a = p.parse_args()
