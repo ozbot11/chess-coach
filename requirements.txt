@@ -1,0 +1,5 @@
+opencv-python>=4.9      # use opencv-python-headless on a machine without a display
+numpy>=1.26
+chess>=1.10             # python-chess: board logic + UCI engine wrapper
+anthropic>=2.0          # LLM coach (Claude)
+cairosvg>=2.7           # only needed for tests/simulate.py
