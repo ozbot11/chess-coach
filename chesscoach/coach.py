@@ -34,6 +34,11 @@ Rules:
 - Trust the engine's evaluation over your own calculation."""
 
 
+MOVE_SYSTEM = """You are a friendly chess coach. The student asked to see the best move.
+Explain the idea behind the engine's move in plain words, second person, at most 40 words.
+Trust the engine's evaluation over your own calculation."""
+
+
 def describe_position(board: chess.Board, player: chess.Color, lines: list[Line],
                       history: list[str]) -> str:
     side = "White" if player == chess.WHITE else "Black"
@@ -103,14 +108,28 @@ class Coach:
                 text = "Look for the most forcing moves first: checks, captures, then threats."
         return text
 
-    def _ask(self, prompt: str) -> str:
+    def explain_move(self, board: chess.Board, player: chess.Color, lines: list[Line],
+                     history: list[str]) -> str:
+        """The engine's move, plus a short explanation of the idea behind it."""
+        move = lines[0].pv_san[0] if lines and lines[0].pv_san else None
+        if move is None:
+            return "No move to suggest here."
+        prompt = (describe_position(board, player, lines, history)
+                  + f"\n\nThe student asked for the move. The engine's choice is {move}. "
+                    "Explain in at most 40 words, plainly, what this move does and why it is good. "
+                    "Do not list other engine lines.")
+        if self.dry_run:
+            return f"{move} (dry run: no explanation)"
+        return f"{move}: {self._ask(prompt, system=MOVE_SYSTEM)}"
+
+    def _ask(self, prompt: str, system: str = SYSTEM) -> str:
         resp = self.client.beta.messages.create(
             model=self.model,
             max_tokens=16000,
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",                       # retried on a fallback model if declined
             output_config={"effort": self.effort},
-            system=SYSTEM,
+            system=system,
             messages=[{"role": "user", "content": prompt}],
         )
         if resp.stop_reason == "refusal":

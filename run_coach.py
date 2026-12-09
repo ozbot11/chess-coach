@@ -3,7 +3,7 @@
 
   # 1. once per camera setup: show the starting position on screen, then
   python run_coach.py calibrate --source 0
-  # 2. play (a window opens; keys: h = hint (press again for a stronger hint), q = quit)
+  # 2. play (a window opens; keys: h = hint (press again for a stronger hint), m = suggested move, q = quit)
   python run_coach.py live --source 0 --color white --opponent bot
   # or try a single photo / screenshot
   python run_coach.py once --image photo.jpg --color white --turn white --level 2
@@ -124,7 +124,7 @@ def cmd_live(a):
     level, lines, prev_best, message = 0, [], None, "Waiting for the board..."
     last_printed, last_read, frames, bad_reads = None, None, 0, 0
     print(f"Engine: {eng.name}. Fair play: {gate.check()[1]}")
-    print("Press h for a hint (again for a stronger one), q to quit. "
+    print("Press h for a hint (again for a stronger one), m for a suggested move, q to quit. "
           "Keys work in the 'chess coach' window" + (" or in this terminal." if os.name == "nt" else "."))
     try:
         while True:
@@ -184,6 +184,18 @@ def cmd_live(a):
                 last_printed = message
             if key == ord("q"):
                 break
+            if key == ord("m"):
+                allowed, why = gate.check(frame)
+                if not allowed:
+                    message = why
+                elif game.board.turn != player:
+                    message = "Moves come on your turn."
+                else:
+                    print("Finding a move...")
+                    lines = lines or eng.analyse(game.board, a.think)
+                    message = coach.explain_move(game.board, player, lines, _san_history(game.board))
+                    print(f"\n[move] {message}\n")
+                    last_printed = message
             if key == ord("h"):
                 allowed, why = gate.check(frame)
                 if not allowed:

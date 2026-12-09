@@ -64,7 +64,7 @@ ant auth login                           # or copy .env.example to .env and put 
 python run_coach.py calibrate --source 0          # check calibration_board.png looks right
 # if the board isn't found: --corners "x1,y1;x2,y2;x3,y3;x4,y4"
 
-# play a bot: a window shows the board; press h for a hint, again for a stronger one, q to quit
+# play a bot: a window shows the board; press h for a hint, again for a stronger one, m for a suggested move, q to quit
 python run_coach.py live --source 0 --color white --opponent bot
 
 # or one photo/screenshot
