@@ -34,6 +34,9 @@ class Line:
 
 
 def default_engine_path() -> str | None:
+    """CHESS_ENGINE (env or .env) first, then Stockfish on the PATH."""
+    if os.environ.get("CHESS_ENGINE"):
+        return os.environ["CHESS_ENGINE"]
     return shutil.which("stockfish") or (
         "/usr/games/stockfish" if shutil.which("/usr/games/stockfish") else None)
 
@@ -42,7 +45,8 @@ class Engine:
     def __init__(self, path: str | None = None, threads: int = 2, hash_mb: int = 128):
         path = path or default_engine_path()
         if not path:
-            raise RuntimeError("No UCI engine found. Install Stockfish or pass --engine PATH.")
+            raise RuntimeError("No UCI engine found. Pass --engine PATH, set CHESS_ENGINE in .env, "
+                               "or install Stockfish so it is on the PATH.")
         # run from the engine's folder so it finds files kept next to it (opening book, NNUE net)
         self.engine = chess.engine.SimpleEngine.popen_uci(path, cwd=os.path.dirname(os.path.abspath(path)))
         opts = {"Threads": threads, "Hash": hash_mb}
