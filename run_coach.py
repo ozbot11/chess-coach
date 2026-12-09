@@ -58,7 +58,12 @@ def cmd_calibrate(a):
     info = reader.calibrate(frame, white_bottom=wb, corners=parse_corners(a.corners))
     reader.save(a.out)
     cv2.imwrite(a.out.replace(".npz", "_board.png"), warp_board(frame, reader.corners))
+    cv2.imwrite(a.out.replace(".npz", "_frame.jpg"), frame)      # raw camera frame, for debugging
     print(f"Calibrated: {info}\nSaved {a.out} (check the *_board.png crop looks right)")
+    if info["max_empty"] >= info["min_piece"]:
+        print("WARNING: some empty squares look like pieces, so this calibration won't read well.\n"
+              "Usually the board crop is off (camera moved, or the wrong area was found).\n"
+              "Keep the camera still, check *_board.png, and pass --corners if the crop is wrong.")
 
 
 def cmd_once(a):
