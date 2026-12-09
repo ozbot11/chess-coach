@@ -4,3 +4,4 @@ calibration.npz
 calibration_board.png
 .venv/
 calibration_frame.jpg
+.env

@@ -58,7 +58,7 @@ including an underpromotion. **These are simulated photos. Real camera tests are
 
 ```bash
 pip install -r requirements.txt          # plus Stockfish: brew install stockfish / apt install stockfish
-ant auth login                           # or set ANTHROPIC_API_KEY (for the coach)
+ant auth login                           # or copy .env.example to .env and put your API key in it
 
 # once per camera position: put the starting position on screen
 python run_coach.py calibrate --source 0          # check calibration_board.png looks right

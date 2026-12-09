@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 
@@ -22,6 +23,20 @@ from chesscoach.coach import Coach, is_critical
 from chesscoach.engine import Engine
 from chesscoach.fairplay import FairPlayGate
 from chesscoach.game_state import GameTracker, Stabilizer
+
+
+def load_dotenv(path: str = ".env") -> None:
+    """Read KEY=value lines from a .env file into the environment (no extra package needed).
+    Variables already set in the shell win."""
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
 def open_source(src: str):
@@ -200,6 +215,7 @@ def main():
     lv.set_defaults(fn=cmd_live)
 
     a = p.parse_args()
+    load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
     a.fn(a)
 
 
