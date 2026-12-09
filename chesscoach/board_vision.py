@@ -155,7 +155,7 @@ def find_board(frame: np.ndarray, min_area_frac: float = 0.02) -> tuple[np.ndarr
 
 # ---------------------------------------------------------------- features
 
-def square_feature(crop: np.ndarray) -> tuple[np.ndarray, float, float]:
+def square_feature(crop: np.ndarray, fg_threshold: float = FG_THRESHOLD) -> tuple[np.ndarray, float, float]:
     """Background-invariant description of one square crop (BGR).
 
     Returns (shape, tone, piece_fraction):
@@ -168,7 +168,7 @@ def square_feature(crop: np.ndarray) -> tuple[np.ndarray, float, float]:
     bg_lab = square_background(lab)
     dist = np.linalg.norm(lab - bg_lab, axis=2)
     bg = square_background(crop.astype(np.float32))
-    mask = (dist > FG_THRESHOLD).astype(np.uint8)
+    mask = (dist > fg_threshold).astype(np.uint8)
     h, w = mask.shape
     e = max(1, int(min(h, w) * EDGE))
     mask[:e, :] = 0
@@ -215,6 +215,7 @@ class BoardReader:
     corners: np.ndarray | None = None
     white_bottom: bool = True
     empty_threshold: float = 0.05
+    fg_threshold: float = FG_THRESHOLD        # colour distance that counts as "piece", tuned at calibration
     tone_thresholds: dict = field(default_factory=dict)  # per piece type: dark share between white and black
     shapes: np.ndarray | None = None          # (n, FEAT*FEAT) silhouettes seen at calibration
     kinds: list[str] = field(default_factory=list)   # piece type per example: p n b r q k
@@ -239,6 +240,7 @@ class BoardReader:
             white_bottom = self._guess_white_bottom(warped)
         self.white_bottom = bool(white_bottom)
         board = chess.Board(fen)
+        self.fg_threshold = self._best_fg_threshold(warped, board)
         shapes, kinds, empty_fracs, piece_fracs = [], [], [], []
         tones = {(k, col): [] for k in "pnbrqk" for col in (True, False)}
         for r in range(8):
@@ -248,7 +250,7 @@ class BoardReader:
                     y0, x0 = r * SQ + dy, c * SQ + dx
                     if not (0 <= y0 <= WARP - SQ and 0 <= x0 <= WARP - SQ):
                         continue
-                    shape, tone, frac = square_feature(warped[y0:y0 + SQ, x0:x0 + SQ])
+                    shape, tone, frac = square_feature(warped[y0:y0 + SQ, x0:x0 + SQ], self.fg_threshold)
                     if piece is None:
                         empty_fracs.append(frac)
                         continue
@@ -261,9 +263,23 @@ class BoardReader:
                                 for k in "pnbrqk"}
         self.shapes = np.array(shapes, np.float32)
         self.kinds = kinds
-        return {"white_bottom": self.white_bottom, "empty_threshold": round(self.empty_threshold, 3),
+        return {"white_bottom": self.white_bottom, "fg_threshold": self.fg_threshold, "empty_threshold": round(self.empty_threshold, 3),
                 "max_empty": round(max(empty_fracs), 3), "min_piece": round(min(piece_fracs), 3),
                 "colour_thresholds": {k: round(v, 2) for k, v in self.tone_thresholds.items()}}
+
+    def _best_fg_threshold(self, warped: np.ndarray, board: chess.Board) -> float:
+        """Pick the piece/background contrast level that best separates empty squares from
+        pieces in this camera image (washed-out cameras and pale themes need a lower one)."""
+        gaps = {}
+        for thr in (12, 16, 20, 25, 30, 38, 46):
+            empty, pieces = [], []
+            for r, c, crop in iter_squares(warped):
+                frac = square_feature(crop, thr)[2]
+                (pieces if board.piece_at(image_to_square(r, c, self.white_bottom)) else empty).append(frac)
+            gaps[thr] = min(pieces) - max(empty)
+        best_gap = max(gaps.values())
+        # a higher level ignores more camera noise, so take the highest one that still separates well
+        return float(max(t for t, g in gaps.items() if g >= 0.75 * best_gap))
 
     @staticmethod
     def _guess_white_bottom(warped: np.ndarray) -> bool:
@@ -282,7 +298,7 @@ class BoardReader:
         worst = 1.0
         kinds = np.array(self.kinds)
         for r, c, crop in iter_squares(warped):
-            shape, tone, frac = square_feature(crop)
+            shape, tone, frac = square_feature(crop, self.fg_threshold)
             if frac < self.empty_threshold:
                 continue
             d = np.linalg.norm(self.shapes - shape, axis=1)
@@ -305,7 +321,7 @@ class BoardReader:
         new_shapes, new_kinds = [], []
         for r, c, crop in iter_squares(warped):
             piece = truth.piece_at(image_to_square(r, c, self.white_bottom))
-            shape, _, frac = square_feature(crop)
+            shape, _, frac = square_feature(crop, self.fg_threshold)
             if piece is None or frac < self.empty_threshold:
                 continue
             kind = chess.piece_symbol(piece.piece_type)
@@ -323,6 +339,7 @@ class BoardReader:
                             meta=json.dumps({"white_bottom": bool(self.white_bottom),
                                              "empty_threshold": self.empty_threshold,
                                              "tone_thresholds": self.tone_thresholds,
+                                             "fg_threshold": self.fg_threshold,
                                              "kinds": self.kinds}))
 
     @classmethod
@@ -331,4 +348,5 @@ class BoardReader:
         meta = json.loads(str(z["meta"]))
         return cls(corners=z["corners"], shapes=z["shapes"], kinds=meta["kinds"],
                    white_bottom=meta["white_bottom"], empty_threshold=meta["empty_threshold"],
-                   tone_thresholds=meta["tone_thresholds"])
+                   tone_thresholds=meta["tone_thresholds"],
+                   fg_threshold=meta.get("fg_threshold", FG_THRESHOLD))

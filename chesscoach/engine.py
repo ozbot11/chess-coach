@@ -90,9 +90,10 @@ class Engine:
             finally:
                 board.pop()
             scored.append(Line(cp, mate, _san_line(board, [mv])))
-        if best.move is not None:
+        best_san = board.san(best.move) if best.move in board.legal_moves else None
+        top = next((l for l in scored if l.pv_san and l.pv_san[0] == best_san), None)
+        if top is not None:
             cp, mate = _score(best.info, board.turn) if best.info.get("score") else (None, None)
-            top = next(l for l in scored if l.pv_san[0] == board.san(best.move))
             if cp is not None or mate is not None:
                 top.cp, top.mate = cp, mate
             scored.remove(top)

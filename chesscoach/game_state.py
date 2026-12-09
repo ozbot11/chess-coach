@@ -16,6 +16,15 @@ def placement_distance(a: str, b: str) -> int:
     return sum(1 for sq in chess.SQUARES if ma.get(sq) != mb.get(sq))
 
 
+def plausible(placement: str) -> bool:
+    """Could this be a real game position? One king each, at most 16 pieces a side."""
+    b = chess.Board(placement + " w - - 0 1")
+    for color in (chess.WHITE, chess.BLACK):
+        if len(b.pieces(chess.KING, color)) != 1 or bin(b.occupied_co[color]).count("1") > 16:
+            return False
+    return True
+
+
 class Stabilizer:
     """Per-square majority vote over the last N readings. Filters out piece
     animations, a hand/cursor over the board and one-off misreads.
@@ -91,6 +100,8 @@ class GameTracker:
         self._lost += 1
         if self._lost < 3:
             return Update("unclear", [], self.board)
+        if not plausible(placement):
+            return Update("unclear", [], self.board)        # a misread, not a real position
         # stable for a while and no legal sequence explains it: start over from it
         b = chess.Board(placement + " w - - 0 1")
         b.turn = self.resync_turn

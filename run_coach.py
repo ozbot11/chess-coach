@@ -22,7 +22,7 @@ from chesscoach.board_vision import BoardReader, find_board, warp_board
 from chesscoach.coach import Coach, is_critical
 from chesscoach.engine import Engine
 from chesscoach.fairplay import FairPlayGate
-from chesscoach.game_state import GameTracker, Stabilizer
+from chesscoach.game_state import GameTracker, Stabilizer, plausible
 
 
 def load_dotenv(path: str = ".env") -> None:
@@ -122,7 +122,7 @@ def cmd_live(a):
     coach = Coach(model=a.model, effort=a.effort, dry_run=a.dry_run)
     stab, game = Stabilizer(a.stable_frames), GameTracker(resync_turn=player)
     level, lines, prev_best, message = 0, [], None, "Waiting for the board..."
-    last_printed, last_read, frames = None, None, 0
+    last_printed, last_read, frames, bad_reads = None, None, 0, 0
     print(f"Engine: {eng.name}. Fair play: {gate.check()[1]}")
     print("Press h for a hint (again for a stronger one), q to quit. "
           "Keys work in the 'chess coach' window" + (" or in this terminal." if os.name == "nt" else "."))
@@ -137,7 +137,14 @@ def cmd_live(a):
             if a.debug and placement != last_read:
                 print(f"  [read] {placement}  (confidence {conf:.2f})")
                 last_read = placement
-            if new := stab.push(placement):
+            if not plausible(placement):
+                bad_reads += 1
+                if bad_reads == 30:
+                    message = "The board reading looks wrong (too many pieces). Recalibrate, or try --debug."
+                continue_reading = False
+            else:
+                bad_reads, continue_reading = 0, True
+            if continue_reading and (new := stab.push(placement)):
                 up = game.update(new)
                 if a.debug:
                     print(f"  [stable] {new} -> {up.kind}")
